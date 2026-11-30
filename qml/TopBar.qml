@@ -25,9 +25,13 @@ Item {
     property var wallGroupOptions: []
     property var wallGroupCurrentId: "__custom__"
     property string wallGroupLabel: ""
+    property string wallSortMode: "live"
     signal wallGroupPicked(string id, string name)
+    signal wallSortPicked(string mode)
     function openWallGroupSwitcher() { wallGroupSwitcher.open() }     // verification hook
     function closeWallGroupSwitcher() { wallGroupSwitcher.close() }
+    function openWallSortSwitcher() { wallSortSwitcher.open() }       // verification hook
+    function closeWallSortSwitcher() { wallSortSwitcher.close() }
 
     signal searchActivated()
     signal statusChipClicked(string which)
@@ -152,8 +156,9 @@ Item {
                 }
             }
 
-            // The playback wall's camera-group filter — the live wall's own control
-            // (GroupSwitcher.qml), shown only while the playback wall is on screen.
+            // The playback wall's camera-group filter and sort order — the live wall's
+            // own controls (GroupSwitcher.qml + SortSwitcher.qml), shown only while the
+            // playback wall is on screen.
             GroupSwitcher {
                 id: wallGroupSwitcher
                 visible: root.playbackWall
@@ -163,6 +168,14 @@ Item {
                 cameraModel: root.cameraModel
                 emptySelectable: false          // zero cameras cannot become a wall
                 onPicked: (id, name) => root.wallGroupPicked(id, name)
+            }
+
+            SortSwitcher {
+                id: wallSortSwitcher
+                objectName: "wallSortSwitcher"
+                visible: root.playbackWall
+                sortMode: root.wallSortMode
+                onSortPicked: (mode) => root.wallSortPicked(mode)
             }
 
             // site status strip — the LIVE wall's filters; hidden on the playback wall

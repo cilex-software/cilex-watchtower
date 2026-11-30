@@ -1177,74 +1177,12 @@ Item {
                     MouseArea { id: resetMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.resetArrangement() }
                 }
 
-                // sort dropdown
-                Rectangle {
+                // sort dropdown — shared with the 16-camera playback wall (TopBar.qml)
+                SortSwitcher {
                     id: sortControl
                     visible: root._tbHidden < 4
-                    Layout.preferredHeight: 38
-                    implicitWidth: sortRow.implicitWidth + 24
-                    color: Theme.panel
-                    border.width: 1
-                    border.color: sortMa.containsMouse ? Theme.accent : Theme.line2
-                    Row {
-                        id: sortRow
-                        anchors.centerIn: parent
-                        spacing: 8
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Sort: ") + root.sortLabels[root.sortMode]
-                            color: Theme.ink
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                        }
-                        Icon { anchors.verticalCenter: parent.verticalCenter; name: "chev"; size: 12; color: Theme.ink3 }
-                    }
-                    MouseArea {
-                        id: sortMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: sortPopup.open()
-                    }
-                    C.Popup {
-                        id: sortPopup
-                        y: sortControl.height + 4
-                        x: 0
-                        width: 160
-                        padding: 0
-                        background: Rectangle { color: Theme.panel; border.color: Theme.line2; border.width: 1 }
-                        contentItem: Column {
-                            Repeater {
-                                model: [
-                                    { id: "live",    lbl: qsTr("Live first") },
-                                    { id: "ip",      lbl: qsTr("IP address") },
-                                    { id: "default", lbl: qsTr("Stream order") },
-                                    { id: "status",  lbl: qsTr("Status first") },
-                                    { id: "alpha",   lbl: qsTr("Alphabetical") }
-                                ]
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    width: 160
-                                    height: 34
-                                    color: optMa.containsMouse ? Theme.panel2 : "transparent"
-                                    Text {
-                                        anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
-                                        text: modelData.lbl
-                                        color: root.sortMode === modelData.id ? Theme.accent : Theme.ink
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 12
-                                    }
-                                    MouseArea {
-                                        id: optMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: { root.selectSort(modelData.id); sortPopup.close() }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    sortMode: root.sortMode
+                    onSortPicked: (mode) => root.selectSort(mode)
                 }
 
                 // full-screen

@@ -204,6 +204,21 @@ void Settings::clearWallLayout()
     m_settings.remove(QStringLiteral("wall/playbackLayout"));
 }
 
+QString Settings::wallSort() const
+{
+    return m_settings.value(QStringLiteral("wall/playbackSort")).toString();
+}
+
+void Settings::setWallSort(const QString &mode)
+{
+    m_settings.setValue(QStringLiteral("wall/playbackSort"), mode);
+}
+
+void Settings::clearWallSort()
+{
+    m_settings.remove(QStringLiteral("wall/playbackSort"));
+}
+
 // Per-group live arrangement. Key the group id under a sub-group; "" (All
 // cameras) gets a stable sentinel. Slashes can't appear in QSettings leaf keys,
 // so swap any out (backend ids are UUID-like, but belt-and-suspenders).

@@ -7,6 +7,7 @@ CameraStatus 1.0 CameraStatus.qml
 LiveMonitor 1.0 LiveMonitor.qml
 CameraTile 1.0 CameraTile.qml
 GroupSwitcher 1.0 GroupSwitcher.qml
+SortSwitcher 1.0 SortSwitcher.qml
 FilterPill 1.0 FilterPill.qml
 NetIcon 1.0 NetIcon.qml
 Icon 1.0 Icon.qml

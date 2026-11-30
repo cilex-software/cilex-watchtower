@@ -6229,6 +6229,44 @@
     </message>
 </context>
 <context>
+    <name>SortSwitcher</name>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="21"/>
+        <location filename="../qml/SortSwitcher.qml" line="29"/>
+        <source>Live first</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="22"/>
+        <location filename="../qml/SortSwitcher.qml" line="30"/>
+        <source>IP address</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="23"/>
+        <location filename="../qml/SortSwitcher.qml" line="31"/>
+        <source>Stream order</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="24"/>
+        <location filename="../qml/SortSwitcher.qml" line="32"/>
+        <source>Status first</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="25"/>
+        <location filename="../qml/SortSwitcher.qml" line="33"/>
+        <source>Alphabetical</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="50"/>
+        <source>Sort: </source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>StatusBadge</name>
     <message>
         <location filename="../qml/StatusBadge.qml" line="35"/>

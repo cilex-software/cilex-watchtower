@@ -353,7 +353,7 @@ Window {
         return liveMonitor.pagedCameras.filter(function(cam) { return cam && cam.camId; }).slice(0, 16);
     }
     function enterWallPlayback() {
-        wallPlayback.seedCameras(currentLivePageCameras());
+        wallPlayback.seedCameras(currentLivePageCameras(), win.sortMode);
         wallMode = "playback";
         wallPlayback.openFor();
     }
@@ -1943,7 +1943,7 @@ Window {
             // The WT_WALLPERF harness seeds + opens the session itself; if we also
             // opened here it would create a second composite ~3 s later (churn).
             if (typeof wtWallPerf !== "undefined" && wtWallPerf !== "") return;
-            wallPlayback.seedCameras(win.currentLivePageCameras());
+            wallPlayback.seedCameras(win.currentLivePageCameras(), win.sortMode);
             if (wtWallDay === "live") wallPlayback.openFor();
             else wallPlayback.openForDay(wtWallDay);
         }
@@ -2066,7 +2066,9 @@ Window {
                 wallGroupOptions: wallPlayback.groupOpts
                 wallGroupCurrentId: wallPlayback.wallGroupLabel !== "" ? wallPlayback.wallGroupId : "__custom__"
                 wallGroupLabel: wallPlayback.wallGroupLabel !== "" ? wallPlayback.wallGroupLabel : qsTr("Custom selection")
+                wallSortMode: wallPlayback.sortMode
                 onWallGroupPicked: (id, name) => wallPlayback.loadGroup(id, name)
+                onWallSortPicked: (mode) => wallPlayback.selectSort(mode)
                 cameraModel: cameraModel
                 eventModel: eventModel
                 statusFilter: win.statusFilter
@@ -2165,8 +2167,8 @@ Window {
                     // Picker "Use live wall": saved layout cleared — reseed from the
                     // live page and re-composite the same window.
                     onResetToLiveRequested: {
-                        wallPlayback.seedCameras(win.currentLivePageCameras());
-                        wallPlayback.reopenSameWindow();
+                        wallPlayback.seedCameras(win.currentLivePageCameras(), win.sortMode);
+                        wallPlayback.reopenSameWindow("use-live-wall");
                     }
                 }
 

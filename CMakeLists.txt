@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(watchtower
-    VERSION 1.1.819
+    VERSION 1.1.820
     DESCRIPTION "Watchtower — lightweight native VMS operator client"
     LANGUAGES CXX)
 
@@ -170,6 +170,7 @@ qt_add_qml_module(watchtower
         qml/OpsSidebar.qml
         qml/LiveMonitor.qml
         qml/GroupSwitcher.qml
+        qml/SortSwitcher.qml
         qml/CameraGroups.qml
         qml/SingleCameraDetail.qml
         qml/PtzPanel.qml

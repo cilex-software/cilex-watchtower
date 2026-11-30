@@ -6587,6 +6587,44 @@
     </message>
 </context>
 <context>
+    <name>SortSwitcher</name>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="21"/>
+        <location filename="../qml/SortSwitcher.qml" line="29"/>
+        <source>Live first</source>
+        <translation>Сначала в эфире</translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="22"/>
+        <location filename="../qml/SortSwitcher.qml" line="30"/>
+        <source>IP address</source>
+        <translation>IP-адрес</translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="23"/>
+        <location filename="../qml/SortSwitcher.qml" line="31"/>
+        <source>Stream order</source>
+        <translation>Порядок потоков</translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="24"/>
+        <location filename="../qml/SortSwitcher.qml" line="32"/>
+        <source>Status first</source>
+        <translation>Сначала по статусу</translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="25"/>
+        <location filename="../qml/SortSwitcher.qml" line="33"/>
+        <source>Alphabetical</source>
+        <translation>По алфавиту</translation>
+    </message>
+    <message>
+        <location filename="../qml/SortSwitcher.qml" line="50"/>
+        <source>Sort: </source>
+        <translation>Сортировка: </translation>
+    </message>
+</context>
+<context>
     <name>StatusBadge</name>
     <message>
         <location filename="../qml/StatusBadge.qml" line="35"/>

@@ -152,6 +152,9 @@ public:
     Q_INVOKABLE QStringList wallLayout() const;
     Q_INVOKABLE void setWallLayout(const QStringList &ids);
     Q_INVOKABLE void clearWallLayout();
+    Q_INVOKABLE QString wallSort() const;
+    Q_INVOKABLE void setWallSort(const QString &mode);
+    Q_INVOKABLE void clearWallSort();
 
     // Persisted live-grid arrangement, per camera group: the ordered backend
     // camera ids the operator pinned/arranged on the Live Monitor grid. When set

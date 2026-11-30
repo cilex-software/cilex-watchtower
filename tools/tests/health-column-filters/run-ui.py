@@ -23,7 +23,7 @@ def main():
     module = output/'imports/Watchtower'; module.mkdir(parents=True)
     names = ('HealthScreen', 'Icon', 'IconButton', 'StatusBadge', 'LiveStatusBadge',
              'RecordingStatusBadge', 'EmptyState', 'PlaceholderVid', 'AvailabilityHistory',
-             'TitleBar', 'NavRail', 'TopBar', 'GroupSwitcher', 'StatusSummaryChip', 'WatchChip', 'AlertsDropdown')
+             'TitleBar', 'NavRail', 'TopBar', 'GroupSwitcher', 'SortSwitcher', 'StatusSummaryChip', 'WatchChip', 'AlertsDropdown')
     for name in (*names, 'Theme', 'EventStyle'):
         shutil.copyfile(repo/'qml'/(name+'.qml'), module/(name+'.qml'))
     # Only redirect the shell logo's resource URL for the standalone Qt test engine.

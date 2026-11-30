@@ -9,7 +9,7 @@ fi
 fixture_import="$(mktemp -d /tmp/watchtower-arrangement-qml.XXXXXX)"
 trap 'rm -rf -- "$fixture_import"' EXIT
 mkdir "$fixture_import/Watchtower"
-for component in LiveMonitor Theme LayoutSpec GroupSwitcher FilterPill NetIcon Icon IconButton EmptyState LoadingState PaginationControl; do
+for component in LiveMonitor Theme LayoutSpec GroupSwitcher SortSwitcher FilterPill NetIcon Icon IconButton EmptyState LoadingState PaginationControl; do
     cp "$repo/qml/$component.qml" "$fixture_import/Watchtower/"
 done
 cp "$repo/tools/tests/live-arrangement/fixtures/"* "$fixture_import/Watchtower/"

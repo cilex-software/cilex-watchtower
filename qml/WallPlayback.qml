@@ -92,13 +92,25 @@ Item {
     property var pickIds: ({})           // camId -> true (picker working set)
     property string pickSearch: ""
     property double _pendingSeekMs: -1   // restore playhead after re-open (applied when seekable)
+    // Active sort order across the 16-camera playback wall ("live" | "ip" | "default" | "status" | "alpha"),
+    // matching LiveMonitor's five sort modes via the shared SortSwitcher in TopBar.qml.
+    property string sortMode: "live"
+    property bool _transientSelection: false
+    function _validSortMode(mode) {
+        return ["live", "ip", "default", "status", "alpha"].indexOf(mode) >= 0 ? mode : "";
+    }
+    readonly property var pickerRoster: {
+        if (!cameraModel) return [];
+        cameraModel.total;
+        return cameraModel.page("", "", sortMode, 1, Math.max(1, cameraModel.total));
+    }
     readonly property int pickerCount: { var n = 0; var m = pickIds; for (var k in m) n++; return n }
     readonly property var pickerRows: {
         var out = [];
-        var n = cameraModel ? cameraModel.total : 0;
+        var all = pickerRoster;
         var q = pickSearch.toLowerCase();
-        for (var i = 0; i < n; i++) {
-            var c = cameraModel.get(i);
+        for (var i = 0; i < all.length; i++) {
+            var c = all[i];
             if (!c || !c.camId) continue;
             if (q !== "" && ("" + c.name).toLowerCase().indexOf(q) < 0
                          && ("" + c.ip).indexOf(q) < 0
@@ -140,7 +152,12 @@ Item {
     // Entry seeding: prefer the operator's persisted wall layout (assigned +
     // arranged cameras, in grid order), falling back to the given live-page
     // cameras. Ids that no longer resolve (camera removed) are skipped.
-    function seedCameras(liveCams) {
+    function seedCameras(liveCams, fallbackSortMode) {
+        _transientSelection = false;
+        var savedSort = (typeof Settings !== "undefined" && typeof Settings.wallSort === "function")
+            ? _validSortMode(Settings.wallSort()) : "";
+        var effSort = savedSort !== "" ? savedSort : (_validSortMode(fallbackSortMode) || "live");
+        sortMode = effSort;
         var saved = Settings.wallLayout();
         if (saved && saved.length > 0 && cameraModel) {
             var out = [];
@@ -150,13 +167,75 @@ Item {
             }
             if (out.length > 0) { cameras = out; return; }
         }
-        cameras = liveCams;
+        cameras = (savedSort !== "" && savedSort !== fallbackSortMode)
+            ? _sortedSubset(liveCams || [], effSort)
+            : (liveCams || []);
     }
     function persistLayout() {
         var ids = [];
         for (var i = 0; i < cameras.length; i++)
             if (cameras[i].camId) ids.push(cameras[i].camId);
         Settings.setWallLayout(ids);
+    }
+    function _sameCameraOrder(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        for (var i = 0; i < a.length; i++) {
+            var ia = a[i] ? a[i].camId : "";
+            var ib = b[i] ? b[i].camId : "";
+            if (ia !== ib) return false;
+        }
+        return true;
+    }
+    function _sortedSubset(camList, mode) {
+        if (!cameraModel || !camList || camList.length === 0) return camList || [];
+        var wanted = ({}), out = [];
+        for (var i = 0; i < camList.length; i++) {
+            var c = camList[i];
+            if (c && c.camId && !wanted[c.camId]) wanted[c.camId] = true;
+        }
+        var all = cameraModel.page("", "", mode, 1, Math.max(1, cameraModel.total));
+        for (var j = 0; j < all.length; j++) {
+            var id = all[j].camId;
+            if (wanted[id]) {
+                out.push(all[j]);
+                delete wanted[id];
+            }
+        }
+        for (var k = 0; k < camList.length; k++) {
+            var kc = camList[k];
+            if (kc && kc.camId && wanted[kc.camId]) {
+                out.push(kc);
+                delete wanted[kc.camId];
+            }
+        }
+        return out;
+    }
+    // Apply one of the five live-wall sort modes ("live", "ip", "default", "status",
+    // "alpha") to the 16-camera playback wall. When scoped to a group ("All cameras"
+    // or a named group), loads the first 16 cameras of that group in `mode` order;
+    // when viewing a custom/seeded ≤16 set, reorders those cameras in `mode` order
+    // while preserving membership. Re-composites only when the grid order changed.
+    function selectSort(mode) {
+        var nextMode = _validSortMode(mode);
+        if (nextMode === "") return;
+        sortMode = nextMode;
+        if (!_transientSelection && typeof Settings !== "undefined" && typeof Settings.setWallSort === "function")
+            Settings.setWallSort(nextMode);
+        if (!cameraModel) return;
+        var next = [];
+        if (wallGroupLabel !== "" && wallGroupId !== "__custom__") {
+            var list = cameraModel.page(wallGroupId, "", nextMode, 1, 16);
+            for (var i = 0; i < list.length && next.length < 16; i++)
+                if (list[i] && list[i].camId) next.push(list[i]);
+        } else {
+            next = _sortedSubset(cameras, nextMode);
+        }
+        if (next.length === 0) return;
+        var changed = !_sameCameraOrder(cameras, next);
+        cameras = next;
+        if (!_transientSelection) persistLayout();
+        if (changed && (visible || client === null))
+            reopenSameWindow("sort:" + nextMode);
     }
     // Re-composite the same wall window over the (changed) camera set and
     // restore the playhead once the new pipeline is seekable.
@@ -185,13 +264,14 @@ Item {
     }
     function applyPick() {
         var out = [];
-        var n = cameraModel ? cameraModel.total : 0;
-        for (var i = 0; i < n && out.length < 16; i++) {
-            var c = cameraModel.get(i);
+        var all = pickerRoster;
+        for (var i = 0; i < all.length && out.length < 16; i++) {
+            var c = all[i];
             if (c && c.camId && pickIds[c.camId] === true) out.push(c);
         }
         if (out.length === 0) return;
         pickerOpen = false;
+        _transientSelection = false;
         cameras = out;
         wallGroupLabel = "";          // hand-picked set → no longer a named group
         wallGroupId = "__custom__";
@@ -201,7 +281,7 @@ Item {
     // Load a camera group's cameras onto the wall (first 16 if the group is larger).
     function loadGroup(groupId, label) {
         if (!cameraModel) return;
-        var list = cameraModel.page(groupId, "", "default", 1, 16);
+        var list = cameraModel.page(groupId, "", root.sortMode, 1, 16);
         var out = [];
         for (var i = 0; i < list.length && out.length < 16; i++)
             if (list[i] && list[i].camId) out.push(list[i]);
@@ -214,6 +294,7 @@ Item {
             root.errorText = qsTr("“%1” has no cameras to play back.").arg(label);
             return;
         }
+        _transientSelection = false;
         cameras = out;
         wallGroupLabel = label;
         wallGroupId = groupId;
@@ -226,6 +307,7 @@ Item {
     function openWithCameras(camObjs) {
         var out = (camObjs || []).slice(0, 16);
         if (out.length === 0) return;
+        _transientSelection = true;
         cameras = out;
         wallGroupLabel = "";
         wallGroupId = "__custom__";
@@ -258,6 +340,7 @@ Item {
         if (ia < 0 || ib < 0) return;
         var next = cameras.slice();
         var t = next[ia]; next[ia] = next[ib]; next[ib] = t;
+        _transientSelection = false;
         cameras = next;
         persistLayout();
         recomposeDebounce.restart();
@@ -291,16 +374,17 @@ Item {
         var next = cameras.slice();
         if (existing >= 0) { var t = next[idx]; next[idx] = next[existing]; next[existing] = t; }  // already on wall → swap
         else next[idx] = cam;                        // otherwise replace this cell's camera
+        _transientSelection = false;
         cameras = next;
         persistLayout();
         reopenSameWindow("cell-picker");
     }
     readonly property var cellPickerRows: {
         var out = [];
-        var n = cameraModel ? cameraModel.total : 0;
+        var all = pickerRoster;
         var q = cellPickerSearch.toLowerCase();
-        for (var i = 0; i < n; i++) {
-            var c = cameraModel.get(i);
+        for (var i = 0; i < all.length; i++) {
+            var c = all[i];
             if (!c || !c.camId) continue;
             if (q !== "" && ("" + c.name).toLowerCase().indexOf(q) < 0
                          && ("" + c.ip).indexOf(q) < 0
@@ -1966,7 +2050,14 @@ Item {
                         color: "transparent"; border.width: 1; border.color: plMa.containsMouse ? Theme.ink3 : Theme.line2
                         Text { id: plT; anchors.centerIn: parent; text: qsTr("Use live wall"); color: Theme.ink2; font.family: Theme.fontSans; font.pixelSize: 12 }
                         MouseArea { id: plMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: { Settings.clearWallLayout(); root.pickerOpen = false; root.resetToLiveRequested() } }
+                            onClicked: {
+                                Settings.clearWallLayout();
+                                if (typeof Settings.clearWallSort === "function") Settings.clearWallSort();
+                                root.wallGroupLabel = "";
+                                root.wallGroupId = "__custom__";
+                                root.pickerOpen = false;
+                                root.resetToLiveRequested();
+                            } }
                     }
                     Text {
                         text: root.pickerCount === 0 ? "Pick at least one camera" : ""
