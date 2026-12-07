@@ -81,6 +81,8 @@ struct EventData {
     qint64 durationMs = 0;  // duration_ms from /events (0 = instantaneous / unknown)
     QString recordingId;    // metadata.recording_id — clip/still semantics (mode-dependent: continuous cameras are honestly null)
     QString rawMotionEventId; // metadata.raw_motion_event_id — the episode JOIN key, all camera modes (CV bf49af6)
+    QString eventState;     // lifecycle state from /events: active|closed|stopped|...
+    QString clipSourceType; // clip_source_type from /events: segment_range|standalone
 
     // Events redesign contract (cilex-vision 2026-06-18; see docs/letters/).
     QString severity;           // critical|high|medium|low (server-computed)

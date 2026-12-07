@@ -258,6 +258,8 @@ wt::EventData EventModel::parseRow(const QJsonObject &o) const
     // ALL camera modes — recording_id is mode-dependent (continuous cameras honestly null)
     // and stays reserved for clip/still semantics, never grouping.
     e.rawMotionEventId = o.value("metadata").toObject().value("raw_motion_event_id").toString();
+    e.eventState = o.value("state").toString();
+    e.clipSourceType = o.value("clip_source_type").toString();
     e.desc = descForType(e.type, e.durationMs);
     // redesign contract
     e.severity = o.value("severity").toString();
@@ -542,6 +544,8 @@ QVariantMap EventModel::toMap(const wt::EventData &e) const
     m["durationMs"] = static_cast<qlonglong>(e.durationMs);
     m["recordingId"] = e.recordingId;
     m["rawMotionEventId"] = e.rawMotionEventId;
+    m["eventState"] = e.eventState;
+    m["clipSourceType"] = e.clipSourceType;
     // redesign contract
     m["severity"] = e.severity;
     m["zoneRestricted"] = e.zoneRestricted;
@@ -742,14 +746,22 @@ void EventModel::fetchLiveFeed()
             // wrong one was no, so the rail never asked and every row drew the
             // no-content glyph (operator report 2026-08-15; zero OpsSidebar image
             // warnings in a 7 h run confirmed no request was ever made).
-            m.insert("recordingId", o.value("metadata").toObject()
-                                     .value("recording_id").toString());
-            m.insert("durationMs", o.value("duration_ms").toVariant().toLongLong());
+            const QString recId = o.value("metadata").toObject().value("recording_id").toString();
+            const qint64 durMs = o.value("duration_ms").toVariant().toLongLong();
+            const QString evState = o.value("state").toString();
+            m.insert("recordingId", recId);
+            m.insert("durationMs", durMs);
+            m.insert("eventState", evState);
+            m.insert("clipSourceType", o.value("clip_source_type").toString());
             const bool ack = !o.value("triage_state").toString().isEmpty()
                              && o.value("triage_state").toString() != QLatin1String("new");
             m.insert("ack", ack);
             out.append(m);
-            sig += id + QLatin1Char(ack ? '1' : '0') + QLatin1Char('|');
+            // Include episode completion fields (durationMs/recordingId/state) in the
+            // change signature so an active event refreshes once its episode closes.
+            sig += id + QLatin1Char(ack ? '1' : '0') + QLatin1Char(':')
+                   + QString::number(durMs) + QLatin1Char(':') + recId + QLatin1Char(':')
+                   + evState + QLatin1Char('|');
         }
         if (advanced) { ++m_motionRev; emit motionRevChanged(); }
         if (sig == m_liveFeedSig)
@@ -799,8 +811,11 @@ void EventModel::refreshIncremental()
             if (it != byId.constEnd()) {
                 wt::EventData &cur = m_all[*it];
                 if (cur.triageState != e.triageState || cur.disposition != e.disposition
+                    || cur.dispositionNote != e.dispositionNote
                     || cur.assignedTo != e.assignedTo || cur.bookmarked != e.bookmarked
-                    || cur.ack != e.ack) {
+                    || cur.ack != e.ack || cur.durationMs != e.durationMs
+                    || cur.recordingId != e.recordingId || cur.clipUrl != e.clipUrl
+                    || cur.eventState != e.eventState) {
                     cur = e;
                     const QModelIndex idx = index(*it);
                     emit dataChanged(idx, idx);

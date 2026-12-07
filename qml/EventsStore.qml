@@ -278,6 +278,8 @@ QtObject {
             priority: (r.severity ? r.severity : "medium"),   // real server-computed severity
             recordingId: (r.recordingId ? r.recordingId : ""),
             clipUrl: (r.clipUrl ? r.clipUrl : ""),
+            eventState: (r.eventState ? r.eventState : ""),
+            clipSourceType: (r.clipSourceType ? r.clipSourceType : ""),
             cam: cam
         };
     }

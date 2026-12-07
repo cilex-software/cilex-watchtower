@@ -874,7 +874,12 @@
         <translation>СИГНАЛ ПОТЕРЯН</translation>
     </message>
     <message>
-        <location filename="../qml/EvSnapshot.qml" line="311"/>
+        <location filename="../qml/EvSnapshot.qml" line="364"/>
+        <source>● LIVE · loading event frame…</source>
+        <translation>● LIVE · загрузка кадра события…</translation>
+    </message>
+    <message>
+        <location filename="../qml/EvSnapshot.qml" line="365"/>
         <source>● LIVE now — event frame unavailable</source>
         <translation>● СЕЙЧАС — кадр события недоступен</translation>
     </message>

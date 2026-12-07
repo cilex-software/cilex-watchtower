@@ -868,7 +868,12 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../qml/EvSnapshot.qml" line="311"/>
+        <location filename="../qml/EvSnapshot.qml" line="364"/>
+        <source>● LIVE · loading event frame…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/EvSnapshot.qml" line="365"/>
         <source>● LIVE now — event frame unavailable</source>
         <translation type="unfinished"></translation>
     </message>

@@ -370,8 +370,12 @@ Item {
                             // it durationMs (EventModel.cpp:541) where EventsStore spells it
                             // durationSec — same fact, two names, which is part of why one call
                             // site got fixed and the other did not.
+                            readonly property bool isActiveOrFresh:
+                                row.modelData.eventState === "active"
+                                || (row.modelData.tsMs > 0 && (Date.now() - row.modelData.tsMs) < 180000)
                             readonly property bool noEpisode: !row.modelData.recordingId
                                                               && !(row.modelData.durationMs > 0)
+                                                              && !isActiveOrFresh
                             readonly property bool latched: root._stillFailed[evId] === true
                             readonly property int gen: root._stillGen[evId] || 0
                             property bool waiting: false          // inside a Retry-After pause

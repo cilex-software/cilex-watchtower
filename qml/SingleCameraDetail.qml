@@ -617,11 +617,33 @@ Item {
                                     // moment). recordingId is null by design on continuous cameras
                                     // — CV measured it null on all 4,519 of their episode rows —
                                     // so durationMs carries it there.
-                                    source: (evRow.modelData.eventId
-                                             && (evRow.modelData.recordingId
-                                                 || evRow.modelData.durationMs > 0))
-                                            ? "image://cvframe/events/" + evRow.modelData.eventId + "/snapshot?pos=mid" : ""
+                                    property int _stillTry: 0
+                                    readonly property bool _eligible: !!evRow.modelData.eventId
+                                        && (!!evRow.modelData.recordingId
+                                            || evRow.modelData.durationMs > 0
+                                            || evRow.modelData.eventState === "active"
+                                            || (evRow.modelData.ts > 0 && (Date.now() - evRow.modelData.ts) < 180000))
+                                    source: _eligible
+                                            ? ("image://cvframe/events/" + evRow.modelData.eventId + "/snapshot?pos=mid"
+                                               + (_stillTry > 0 ? ("&_t=" + _stillTry) : "")) : ""
                                     visible: status === Image.Ready
+                                    onStatusChanged: {
+                                        if (status === Image.Ready) {
+                                            evStillRetry.stop();
+                                        } else if (status === Image.Error && _eligible && _stillTry < 4) {
+                                            var fresh = evRow.modelData.eventState === "active"
+                                                || (evRow.modelData.ts > 0 && (Date.now() - evRow.modelData.ts) < 180000);
+                                            if (fresh || _stillTry === 0) {
+                                                evStillRetry.interval = fresh ? 18000 : 6000;
+                                                evStillRetry.restart();
+                                            }
+                                        }
+                                    }
+                                    Timer {
+                                        id: evStillRetry
+                                        repeat: false
+                                        onTriggered: evStill._stillTry++
+                                    }
                                 }
                                 Rectangle {
                                     anchors.fill: parent; anchors.margins: 1

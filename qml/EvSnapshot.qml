@@ -99,10 +99,51 @@ Item {
     // built for.
     // A LABS FINDING is not an event: /events/{id}/snapshot knows only events, so a still is
     // never asked for (it was, once per selected finding, for a certain 404).
+    // An ACTIVE or FRESH (< 180s) real event MUST still ask even when recordingId is null
+    // (continuous cameras) and durationSec is still 0 (episode ongoing or just finished),
+    // because continuous video segments already cover start_time once flushed (~30-60s).
     readonly property bool _labs: !!root.ev && typeof root.ev.rawType === "string"
                                   && root.ev.rawType.indexOf("labs:") === 0
+    readonly property string _evId: (root.ev && root.ev.id) ? ("" + root.ev.id) : ""
+    readonly property bool _isActiveOrFresh: !!root.ev && (
+        root.ev.eventState === "active"
+        || (!!root.ev.ts && (Date.now() - root.ev.ts.getTime()) < 180000)
+    )
     readonly property bool _noEpisode: root._real && !!root.ev
-                                       && (root._labs || (!root.ev.recordingId && !(root.ev.durationSec > 0)))
+                                       && (root._labs || (!root.ev.recordingId && !(root.ev.durationSec > 0) && !root._isActiveOrFresh))
+
+    // Bounded retry for transient 503 ("too_young" segment still flushing, or governor busy).
+    // CvImageProvider only retries 503 for ~15s internally, which sits inside the 30-60s
+    // segment flush window; retrying here lets the real event frame replace the live preview
+    // automatically as soon as the covering segment lands.
+    property int _stillTry: 0
+    property bool _hadDuration: false
+    on_EvIdChanged: {
+        stillRetry.stop();
+        _stillTry = 0;
+        _hadDuration = !!(root.ev && root.ev.durationSec > 0);
+    }
+    Connections {
+        target: root
+        function onEvChanged() {
+            var nowHasDur = !!(root.ev && root.ev.durationSec > 0);
+            if (nowHasDur && !root._hadDuration) {
+                root._hadDuration = true;
+                if (evImg.status === Image.Error && root._stillTry < 6) {
+                    stillRetry.stop();
+                    root._stillTry++;
+                }
+            }
+        }
+    }
+    Timer {
+        id: stillRetry
+        repeat: false
+        onTriggered: root._stillTry++
+    }
+    readonly property bool _stillRetrying: root._real && !root._noEpisode
+                                           && evImg.status !== Image.Ready
+                                           && (evImg.status === Image.Loading || stillRetry.running)
 
     // "The still is not coming." Skipping the request leaves evImg at status Null, NOT Error
     // — so every consumer below must test THIS, not `evImg.status === Image.Error`, or the
@@ -110,7 +151,7 @@ Item {
     // for exactly the events that need them most.
     readonly property bool _stillUnavailable: root._noEpisode || evImg.status === Image.Error
 
-    // event still unavailable but the camera's live frame loaded → showing a "now" frame
+    // event still unavailable (or still loading/retrying) and live frame loaded → showing a "now" frame
     readonly property bool _showingLive: root._real && root._stillUnavailable && liveImg.status === Image.Ready
 
     Rectangle { anchors.fill: parent; color: "#0b0d10" }
@@ -162,19 +203,34 @@ Item {
             asynchronous: true; cache: true
             sourceSize: Qt.size(width, height)           // requestedSize → provider downscales before caching
             source: (root._real && root.ev && !root._noEpisode)
-                    ? ("image://cvframe/" + root._prioPfx(root.netPriority) + "events/" + root.ev.id + "/snapshot") : ""
+                    ? ("image://cvframe/" + root._prioPfx(root.netPriority) + "events/" + root.ev.id + "/snapshot"
+                       + (root._stillTry > 0 ? ("?_t=" + root._stillTry) : "")) : ""
             visible: status === Image.Ready
             // A 404 on an event that HAS a finished episode is the interesting one: per CV it
             // means retention (>35 d) or a server defect, unlike the two boring cases we now
             // either skip or expect. Say so once, so it is distinguishable in the flight
             // recorder instead of drowning in the noise this change removes.
             onStatusChanged: {
-                if (status === Image.Ready && root.probeTag !== "" && root.ev)
-                    console.log("[P4] " + root.probeTag + " ev=" + root.ev.id + " state=eventFrame");
-                if (status === Image.Error && root.ev && root.ev.recordingId && root.ev.durationSec > 0)
-                    console.warn("EvSnapshot: snapshot 404 on a COMPLETE episode (event="
-                                 + root.ev.id + " recording=" + root.ev.recordingId
-                                 + " dur=" + root.ev.durationSec + "s) — retention or server-side");
+                if (status === Image.Ready) {
+                    stillRetry.stop();
+                    if (root.probeTag !== "" && root.ev)
+                        console.log("[P4] " + root.probeTag + " ev=" + root.ev.id + " state=eventFrame");
+                    return;
+                }
+                if (status === Image.Error && root.ev && !root._noEpisode) {
+                    var fresh = root._isActiveOrFresh;
+                    var maxTries = fresh ? 4 : 1;
+                    if (root._stillTry < maxTries) {
+                        var delays = [12000, 18000, 25000, 30000];
+                        stillRetry.interval = fresh ? delays[Math.min(root._stillTry, delays.length - 1)] : 6000;
+                        stillRetry.restart();
+                        return;
+                    }
+                    if (root.ev.recordingId && root.ev.durationSec > 0)
+                        console.warn("EvSnapshot: snapshot 404 on a COMPLETE episode (event="
+                                     + root.ev.id + " recording=" + root.ev.recordingId
+                                     + " dur=" + root.ev.durationSec + "s) — retention or server-side");
+                }
             }
         }
         // honest "no frame" only when neither the still nor the live frame loaded
@@ -308,9 +364,14 @@ Item {
             color: Qt.rgba(0,0,0,0.5); radius: 2
             width: tsOsd.implicitWidth + 12; height: tsOsd.implicitHeight + 6
             Text { id: tsOsd; anchors.centerIn: parent
-                text: root._showingLive ? (root.mini ? "● LIVE" : qsTr("● LIVE now — event frame unavailable"))
+                text: root._showingLive
+                    ? (root.mini ? "● LIVE"
+                        : (root._stillRetrying ? qsTr("● LIVE · loading event frame…")
+                                               : qsTr("● LIVE now — event frame unavailable")))
                     : (ev ? (Qt.formatDate(ev.ts, "dd MMM").toUpperCase() + "  " + EventsStore.hhmmss(ev.ts)) : "")
-                color: root._showingLive ? Theme.rec : Qt.rgba(1,1,1,0.92)
+                color: root._showingLive
+                    ? (root._stillRetrying ? Theme.warn : Theme.rec)
+                    : Qt.rgba(1,1,1,0.92)
                 font.family: Theme.fontMono; font.pixelSize: root.mini ? 9 : 14; font.weight: Font.Medium }
         }
         Text {                                           // bottom-left: channel / playback
