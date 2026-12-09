@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.21)
+project(hls_proxy_delivery_failure LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_AUTOMOC ON)
+find_package(Qt6 REQUIRED COMPONENTS Core Network Test)
+set(MODELS "${CMAKE_CURRENT_LIST_DIR}/../../../src/models")
+add_executable(hls-proxy-delivery-failure main.cpp
+    "${MODELS}/HlsProxy.cpp" "${MODELS}/HlsProxy.h")
+target_include_directories(hls-proxy-delivery-failure PRIVATE "${MODELS}")
+target_link_libraries(hls-proxy-delivery-failure PRIVATE Qt6::Core Qt6::Network Qt6::Test)

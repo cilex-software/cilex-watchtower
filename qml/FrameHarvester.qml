@@ -66,6 +66,16 @@ Item {
         }
     }
     onSourceChanged: if ((active || prearm) && source != Qt.url("")) { player.stop(); player.source = source; mode = "idle"; }
+    // Rare terminal stream-error teardown (not the session-swap churn hot path):
+    // stop the pre-armed probe so it does not keep hammering failing segments
+    // after PlaybackScreen has already shown the error banner.
+    function abortOnError() {
+        evalT.stop();
+        FrameCache.harvestCapturing = false;
+        player.stop();
+        player.source = "";
+        mode = "idle";
+    }
 
     // Host bridge: does the position-domain jump [fromMs,toMs] cross a kept
     // discontinuity? Raw seeks ACROSS one stall the FFmpeg HLS demuxer (the very

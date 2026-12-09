@@ -156,6 +156,22 @@ PlaybackClient::PlaybackClient(QObject *parent)
     QMetaObject::invokeMethod(m_proxy, "init", Qt::BlockingQueuedConnection);   // NAM + listen, on the proxy thread
     QMetaObject::invokeMethod(m_proxy, "setUpstream", Qt::QueuedConnection, Q_ARG(QString, m_baseUrl));
     QMetaObject::invokeMethod(m_proxy, "setAuthToken", Qt::QueuedConnection, Q_ARG(QString, auth->token()));
+    connect(m_proxy, &HlsProxy::playbackDeliveryFailed, this,
+            [this](const QString &sessionId, int httpCode, const QString &detail) {
+        qWarning().noquote() << "[WT-DEGRADED] subsystem=playback reason=segment-delivery session="
+                             << sessionId << " code=" << httpCode
+                             << " detail=" << (detail.isEmpty() ? QStringLiteral("(none)") : detail);
+        if (httpCode == 401) {
+            AuthController::instance()->noteUnauthorized();
+            setAuthFault(true, detail);
+        }
+        const QString msg = !detail.isEmpty()
+            ? (httpCode == 503
+               ? tr("The playback server could not serve this recording (HTTP %1: %2).").arg(httpCode).arg(detail)
+               : tr("Could not load recording segments (HTTP %1: %2).").arg(httpCode).arg(detail))
+            : tr("The playback server could not serve this recording (HTTP %1).").arg(httpCode);
+        emit streamError(sessionId, httpCode, msg);
+    }, Qt::QueuedConnection);
 
     connect(auth, &AuthController::baseUrlChanged, this, [this, auth]() {
         m_baseUrl = auth->baseUrl();

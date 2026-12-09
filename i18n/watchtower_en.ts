@@ -685,6 +685,14 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Playback error: %1</source>
+        <translation>Playback error: %1</translation>
+    </message>
+    <message>
+        <source>Could not play this recording.</source>
+        <translation>Could not play this recording.</translation>
+    </message>
+    <message>
         <location filename="../qml/EvHeroPlayer.qml" line="1193"/>
         <source>Previous frame</source>
         <translation type="unfinished"></translation>
@@ -5135,6 +5143,18 @@
         <source>Re-encoding on this machine</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>The playback server could not serve this recording (HTTP %1: %2).</source>
+        <translation>The playback server could not serve this recording (HTTP %1: %2).</translation>
+    </message>
+    <message>
+        <source>Could not load recording segments (HTTP %1: %2).</source>
+        <translation>Could not load recording segments (HTTP %1: %2).</translation>
+    </message>
+    <message>
+        <source>The playback server could not serve this recording (HTTP %1).</source>
+        <translation>The playback server could not serve this recording (HTTP %1).</translation>
+    </message>
 </context>
 <context>
     <name>PlaybackScreen</name>
@@ -5257,6 +5277,22 @@
         <location filename="../qml/PlaybackScreen.qml" line="3005"/>
         <source>Could not open a playback session for this camera.</source>
         <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Could not load recorded video for this camera.</source>
+        <translation>Could not load recorded video for this camera.</translation>
+    </message>
+    <message>
+        <source>Could not load recorded video segments from the server.</source>
+        <translation>Could not load recorded video segments from the server.</translation>
+    </message>
+    <message>
+        <source>Playback error: %1</source>
+        <translation>Playback error: %1</translation>
+    </message>
+    <message>
+        <source>Could not play this recording.</source>
+        <translation>Could not play this recording.</translation>
     </message>
     <message>
         <location filename="../qml/PlaybackScreen.qml" line="3006"/>

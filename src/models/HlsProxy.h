@@ -35,6 +35,23 @@ public:
     int port() const { return m_port.load(); }
     QString localBase() const;                 // "http://127.0.0.1:<port>"
 
+    // Test / diagnostic overrides for the 503 retry budget (production defaults:
+    // 13000 ms total budget, 400 ms min delay, 8000 ms max delay).
+    void setRetryPolicyForTest(int budgetMs, int minDelayMs, int maxDelayMs)
+    {
+        m_retryBudgetMs = budgetMs;
+        m_minRetryDelayMs = minDelayMs;
+        m_maxRetryDelayMs = maxDelayMs;
+    }
+
+signals:
+    // Emitted from the proxy thread when a single-camera review session
+    // (/review/sessions/<id>/...) exhausts retries on the playlist or on
+    // consecutive segments (or hits 401/403). Never emitted for mosaic sessions,
+    // whose cold renders legitimately span tens of seconds.
+    void playbackDeliveryFailed(const QString &sessionId, int httpCode, const QString &detail);
+    void playbackDeliveryRecovered(const QString &sessionId);
+
 public slots:
     // These run on the proxy's OWN thread (invoked via queued / blocking connections from the GUI thread),
     // so the proxy keeps serving the player's segment reads even while the GUI thread is blocked — e.g. inside
@@ -82,7 +99,7 @@ private:
     // socket is still up) and every socket parked behind it, then drops the m_joiners
     // entry. Routing every terminal path through one function is what keeps a parked
     // socket from being forgotten — see m_joiners.
-    void deliver(const QString &path, QPointer<QTcpSocket> leader, int code,
+    bool deliver(const QString &path, QPointer<QTcpSocket> leader, int code,
                  const QByteArray &contentType, const QByteArray &body);
 
     // Segment read-ahead cache. A backward seek makes hlsdemux2 fetch the target
@@ -95,6 +112,9 @@ private:
     struct CachedSeg { QByteArray body; QByteArray ct; };
     static bool isSegmentPath(const QString &path);
     static QString sessionKey(const QString &path);   // ".../<uuid>/seg/N.ts" -> uuid
+    static QString reviewSessionId(const QString &path);   // "/review/sessions/<uuid>/(playlist.m3u8|seg/N.ts)" -> uuid
+    static QString extractErrorDetail(const QByteArray &body);
+    void noteDeliveryOutcome(const QString &path, int code, const QByteArray &body, bool hadReceiver);
     void prefetchAround(const QString &path);   // kick read-ahead for path's successors
     void startPrefetch(const QString &path, int chain = 0);   // background fetch → cache (no socket); chain = how many more to follow, one at a time
     bool cacheServe(QTcpSocket *sock, const QString &path);  // serve from cache if present
@@ -142,6 +162,14 @@ private:
     // copy at half the link. Presence of a key means "a fetch for this path is in
     // flight"; the vector holds the sockets waiting on it. Emptied ONLY by deliver().
     QHash<QString, QVector<QPointer<QTcpSocket>>> m_joiners;
+    // Consecutive terminal segment failures per single-camera review session,
+    // bounded to the latest sessions so 24/7 operation stays constant-memory.
+    QHash<QString, int> m_sessionSegFailures;
+    QSet<QString> m_sessionFaulted;
+    int m_retryBudgetMs = 13000;
+    int m_minRetryDelayMs = 400;
+    int m_maxRetryDelayMs = 8000;
+    static constexpr int kConsecutiveSegFailureLimit = 2;
     static constexpr qint64 kCacheBudget = 160 * 1024 * 1024;  // ~10-14 HEVC segs
     static constexpr int kReadAhead = 2;     // segments to prefetch ahead
 };

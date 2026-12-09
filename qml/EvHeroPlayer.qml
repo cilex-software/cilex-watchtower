@@ -965,6 +965,17 @@ Item {
             hp._loading = false; hp._error = err;
             if (typeof wtTrace !== "undefined" && wtTrace) console.log("[HERO] session FAILED: " + err);
         }
+        function onStreamError(sid, httpCode, err) {
+            if (sid === "" || sid !== hp._sid) return;
+            if (hp._error !== "") return;
+            openDeadline.stop();
+            hp._loading = false;
+            hp._lit = false;
+            player.stop();
+            player.source = "";
+            hp._error = err;
+            console.log("[HERO] stream ERROR sid=" + sid + " code=" + httpCode + " err=" + err);
+        }
     }
     function __applyRest(fragments, meta) {
         var out = [];
@@ -1053,8 +1064,15 @@ Item {
                 playbackRate: hp._speed
                 onPlaybackStateChanged: if (typeof MemTel !== "undefined") MemTel.setPlaying(1, playbackState === MediaPlayer.PlayingState)
                 // Errors are rare and precious — always logged. Status flaps over HLS — trace only.
-                onErrorOccurred: (error, errorString) =>
-                    console.log("[HERO] player ERROR " + error + " '" + errorString + "' status=" + mediaStatus)
+                onErrorOccurred: (error, errorString) => {
+                    console.log("[HERO] player ERROR " + error + " '" + errorString + "' status=" + mediaStatus);
+                    if (error !== MediaPlayer.NoError && hp._sid !== "" && hp._error === "") {
+                        hp._loading = false;
+                        hp._error = errorString !== ""
+                            ? qsTr("Playback error: %1").arg(errorString)
+                            : qsTr("Could not play this recording.");
+                    }
+                }
                 onMediaStatusChanged: if (typeof wtTrace !== "undefined" && wtTrace)
                     console.log("[HERO] status=" + mediaStatus + " state=" + playbackState + " pos=" + position)
                 // Seek to the event once the pipeline is seekable (a position set on

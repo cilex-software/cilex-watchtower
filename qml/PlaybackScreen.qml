@@ -50,6 +50,7 @@ Item {
     property int zoomMin: 60           // 15 / 60 / 1440
     property bool loading: false
     property string errorText: ""
+    property bool _streamError: false
 
     // clip selection (wall ms), -1 = none
     property double selStartMs: -1
@@ -797,7 +798,7 @@ Item {
         dayInfo = ({}); _autoLanded = false;
         covWaitTimer.stop(); _covWaitDay = ""; _covWaitDone = false;   // see openForDay()
         hoverId = ""; selId = ""; ladderOpen = false;
-        errorText = ""; selStartMs = -1; selEndMs = -1;
+        errorText = ""; _streamError = false; selStartMs = -1; selEndMs = -1;
         // Fresh screen entry: no frame-mode leftovers, no stale timeline. (Operator-
         // reported 2026-07-09: re-entering playback on an empty day still showed the
         // previous visit's filmstrip + green footage bars.)
@@ -931,7 +932,7 @@ Item {
         }
         selectedDay = dateStr;
         zoomMin = 1440;
-        errorText = ""; selStartMs = -1; selEndMs = -1; _pendingSeekMs = -1; _seekReopen = false;
+        errorText = ""; _streamError = false; selStartMs = -1; selEndMs = -1; _pendingSeekMs = -1; _seekReopen = false;
         _farInFlight = false; _farLatestMs = -1;
         seekWatch.stop(); _seekWatchSeq = -1; _seekWatchPosMs = -1; _openGen++;   // void any pending watch
         _emptyRetried = false; emptyRetry.stop();
@@ -1274,6 +1275,7 @@ Item {
                 return;
             }
             root.errorText = "";
+            root._streamError = false;
             root._emptyRetried = false; emptyRetry.stop();   // a non-empty session re-arms the transient-empty retry
             // A far-seek re-open only swaps the player window — keep the scrubber timeline, its footage
             // track and its markers. A fresh open (span/day/camera) adopts this session AS the timeline.
@@ -1340,10 +1342,21 @@ Item {
         }
         function onSessionFailed(err, tag) {
             if (tag === undefined || String(tag).indexOf(root._pcUid + ":") !== 0) return;
-            root.loading = false; root.errorText = err; root._ttffPending = false;
+            root.loading = false; root._streamError = false; root.errorText = err; root._ttffPending = false;
             root._farInFlight = false; root._farLatestMs = -1;   // coalescing must not outlive a failed open
             emptyRetry.stop(); farEmptyRetry.stop();             // a real failure outranks a pending blip-retry
             if (player) player.source = "";   // we kept the old source for the swap; a failed open must clear it (rare path, not the churn hot path)
+        }
+        function onStreamError(sid, httpCode, err) {
+            if (sid === "" || sid !== root.sessionId) return;
+            if (root.errorText !== "") return;
+            console.log("[PBTIME] stream_error sid=" + sid + " code=" + httpCode + " err=" + err);
+            root._streamError = true;
+            root._ttffPending = false;
+            root.loading = false;
+            root.errorText = err;
+            harvester.abortOnError();
+            root._teardownPlayer("streamerr", false);
         }
         function onCamerasResolved() {
             root.tryOpen();
@@ -1756,11 +1769,11 @@ Item {
         // manifest+probe cost (~0.5-1.5 s) is paid BEFORE the operator presses F,
         // so the filmstrip fills in hundreds of ms, not seconds (fsoak strip_ms
         // p95 finding, 2026-07-10). Decode still only runs in frame mode.
-        prearm: root.visible && root.frags.length > 0 && !root.loading
+        prearm: root.visible && root.frags.length > 0 && !root.loading && root.errorText === ""
         // loading-gated: during session swaps the fragment list flaps empty — the
         // harvester pauses instead of tearing down (churn-safe either way, but no
         // point burning decode on a session that's being replaced).
-        active: root.frameMode && root.frags.length > 0 && !root.loading
+        active: root.frameMode && root.frags.length > 0 && !root.loading && root.errorText === ""
         userPts: FrameClock.lastPtsMs
         anchorOffMs: stepper.anchorOffMs
         mainPosMs: player.position
@@ -2423,7 +2436,7 @@ Item {
         _obMark("day:" + dayKey);
         _explicitStart = s; _explicitEnd = e;
         selectedDay = dayKey;
-        errorText = ""; clearMark(); _pendingSeekMs = -1; _seekReopen = false;
+        errorText = ""; _streamError = false; clearMark(); _pendingSeekMs = -1; _seekReopen = false;
         _farInFlight = false; _farLatestMs = -1;
         seekWatch.stop(); _seekWatchSeq = -1; _seekWatchPosMs = -1; _openGen++;
         _emptyRetried = false; emptyRetry.stop();
@@ -2778,9 +2791,35 @@ Item {
                     }
                     onSeekableChanged: applyPendingSeek()
                     onDurationChanged: applyPendingSeek()
+                    onErrorOccurred: (error, errorString) => {
+                        if (error === MediaPlayer.NoError) return;
+                        console.log("[PBTIME] player_error code=" + error + " '" + errorString + "' status=" + mediaStatus);
+                        if (root.sessionId === "" || root.errorText !== "") return;
+                        root._streamError = true;
+                        root._ttffPending = false;
+                        root.loading = false;
+                        root.errorText = errorString !== ""
+                            ? qsTr("Playback error: %1").arg(errorString)
+                            : qsTr("Could not play this recording.");
+                    }
                     onMediaStatusChanged: {
                         if (root._pbTime) console.log("[PBTIME] mediaStatus=" + mediaStatus
                                                       + " dt=" + (Date.now() - root._obT0) + "ms")
+                        // If the pipeline reaches InvalidMedia or finishes the entire
+                        // playlist without ever rendering a single frame (e.g. every
+                        // segment returned 503 and was skipped), stop spinning and
+                        // state the failure instead of rolling over or hanging forever.
+                        if ((mediaStatus === MediaPlayer.InvalidMedia
+                                || (mediaStatus === MediaPlayer.EndOfMedia && root._ttffPending))
+                                && root.sessionId !== "" && root.frags.length > 0
+                                && !root.loading && root.errorText === "") {
+                            console.log("[PBTIME] media_unplayable status=" + mediaStatus
+                                        + " ttffPending=" + root._ttffPending);
+                            root._streamError = true;
+                            root._ttffPending = false;
+                            root.errorText = qsTr("Could not load recorded video segments from the server.");
+                            return;
+                        }
                         // Third application edge for the deferred open-at seek. seekable/
                         // durationChanged are NOT re-emitted when a source swap lands a
                         // window with the SAME duration/seekability — which is every
@@ -3002,10 +3041,14 @@ Item {
                     visible: root.stSessionError
                     tag: qsTr("ERROR", "honest-state tag")
                     tagInk: Theme.bad; tagBg: Theme.badSoft; tagRing: Theme.bad
-                    fact: qsTr("Could not open a playback session for this camera.")
-                    consequence: qsTr("The recording service did not answer. Nothing has been lost — this is a connection problem.")
+                    fact: root._streamError
+                          ? qsTr("Could not load recorded video for this camera.")
+                          : qsTr("Could not open a playback session for this camera.")
+                    consequence: root.errorText !== ""
+                                 ? root.errorText
+                                 : qsTr("The recording service did not answer. Nothing has been lost — this is a connection problem.")
                     action: qsTr("Retry")
-                    onActionClicked: { root.errorText = ""; root._pendingOpen = true; root.tryOpen() }
+                    onActionClicked: { root._streamError = false; root.errorText = ""; root._openGen++; root._pendingOpen = true; root.tryOpen() }
                 }
                 PbBanner {
                     x: stage.vL; y: stage.vT; width: stage.vW; height: stage.vH; z: 7

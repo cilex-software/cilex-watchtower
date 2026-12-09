@@ -1,4 +1,5 @@
 #include "HlsProxy.h"
+#include "ServerMessage.h"
 #include "StationNam.h"
 
 #include <QRegularExpression>
@@ -26,14 +27,26 @@ class QTcpSocket;
 static void writeBody(QTcpSocket *sock, const QByteArray &bytes, bool chunked);   // defined with writeHead
 
 namespace {
+// Standard HTTP reason phrase for status lines sent to the local player.
+QByteArray httpReasonPhrase(int code)
+{
+    switch (code) {
+    case 200: return QByteArrayLiteral("OK");
+    case 400: return QByteArrayLiteral("Bad Request");
+    case 401: return QByteArrayLiteral("Unauthorized");
+    case 403: return QByteArrayLiteral("Forbidden");
+    case 404: return QByteArrayLiteral("Not Found");
+    case 410: return QByteArrayLiteral("Gone");
+    case 500: return QByteArrayLiteral("Internal Server Error");
+    case 502: return QByteArrayLiteral("Bad Gateway");
+    case 503: return QByteArrayLiteral("Service Unavailable");
+    case 504: return QByteArrayLiteral("Gateway Timeout");
+    default:  return code >= 200 && code < 300 ? QByteArrayLiteral("OK") : QByteArrayLiteral("Error");
+    }
+}
 // WT_HLS_LOG=1 — per-request upstream timing on stderr ("WTHLS …"), for
 // diagnosing playback/seek latency (segment fetch time, 503 remux retries).
 const bool s_hlsLog = qEnvironmentVariableIsSet("WT_HLS_LOG");
-// Total 503-retry budget for ONE upstream request. souphttpsrc aborts its HTTP
-// request at ~15 s, so the whole retry chain must answer before that; 13 s leaves
-// headroom for the in-flight fetch itself. This replaces a per-delay 2000 ms clamp
-// that could not express the invariant it was standing in for — see forward().
-const int kRetryBudgetMs = 13000;
 // WT_HLS_NO_SINGLEFLIGHT=1 — restore the pre-2026-08-29 behaviour where two
 // concurrent requests for the same path each ran their own upstream GET. Exists so
 // the fix can be A/B'd against the same 10-run harness on one binary, and as an
@@ -262,6 +275,7 @@ void HlsProxy::serveRequest(QTcpSocket *sock, const QString &path)
                 if (s_hlsLog)
                     qInfo().noquote() << QStringLiteral("WTHLS prewarm-hit %1").arg(path.section(QLatin1Char('/'), -2));
                 writeResponse(sock, 200, pit->ct, pit->body);
+                noteDeliveryOutcome(path, 200, {}, true);
                 return;
             }
             m_plCache.remove(path);              // stale: a cold render re-writes the playlist
@@ -322,6 +336,84 @@ QString HlsProxy::sessionKey(const QString &path)
     return QString();
 }
 
+QString HlsProxy::reviewSessionId(const QString &path)
+{
+    const QString clean = path.section(QLatin1Char('?'), 0, 0);
+    const QStringList parts = clean.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.size() == 4 && parts.at(0) == QLatin1String("review")
+            && parts.at(1) == QLatin1String("sessions")
+            && parts.at(3).endsWith(QLatin1String(".m3u8"))) {
+        return parts.at(2);
+    }
+    if (parts.size() == 5 && parts.at(0) == QLatin1String("review")
+            && parts.at(1) == QLatin1String("sessions")
+            && parts.at(3) == QLatin1String("seg")
+            && parts.at(4).endsWith(QLatin1String(".ts"))) {
+        return parts.at(2);
+    }
+    return QString();
+}
+
+QString HlsProxy::extractErrorDetail(const QByteArray &body)
+{
+    const QString jsonMsg = wt::serverMessage(body).trimmed();
+    if (!jsonMsg.isEmpty())
+        return jsonMsg.left(200);
+    const QString plain = QString::fromUtf8(body).simplified();
+    if (plain.isEmpty() || plain.startsWith(QLatin1Char('<')))
+        return QString();
+    return plain.left(200);
+}
+
+void HlsProxy::noteDeliveryOutcome(const QString &path, int code, const QByteArray &body, bool hadReceiver)
+{
+    const QString sid = reviewSessionId(path);
+    if (sid.isEmpty())
+        return;
+    if (code == 200) {
+        m_sessionSegFailures.remove(sid);
+        if (m_sessionFaulted.remove(sid))
+            emit playbackDeliveryRecovered(sid);
+        return;
+    }
+    // Only count terminal failures that actually answered a connected player
+    // socket — a closed socket means the operator scrubbed or switched away.
+    if (!hadReceiver)
+        return;
+    const QString detail = extractErrorDetail(body);
+    if (isSegmentPath(path)) {
+        // 410 = recording gap (expected on gappy timelines, not a service fault).
+        if (code == 410)
+            return;
+        // 404 past seg/0.ts can occur at the playlist tail; only seg/0.ts 404,
+        // auth denials (401/403), or server/transport errors (5xx) indicate
+        // broken delivery.
+        const QString file = path.section(QLatin1Char('?'), 0, 0).section(QLatin1Char('/'), -1);
+        const bool isFirstSeg404 = (code == 404 && file == QLatin1String("0.ts"));
+        const bool isAuthFailure = (code == 401 || code == 403);
+        const bool isServerFailure = (code >= 500 || code == 0);
+        if (!isFirstSeg404 && !isAuthFailure && !isServerFailure)
+            return;
+        if (m_sessionSegFailures.size() > 64)
+            m_sessionSegFailures.clear();
+        if (m_sessionFaulted.size() > 64)
+            m_sessionFaulted.clear();
+        const int count = ++m_sessionSegFailures[sid];
+        if (isAuthFailure || count >= kConsecutiveSegFailureLimit) {
+            m_sessionFaulted.insert(sid);
+            emit playbackDeliveryFailed(sid, code, detail);
+        }
+        return;
+    }
+    // Playlist fetch (.m3u8) failed terminally — playback cannot start at all.
+    if (code >= 400 || code == 0) {
+        if (m_sessionFaulted.size() > 64)
+            m_sessionFaulted.clear();
+        m_sessionFaulted.insert(sid);
+        emit playbackDeliveryFailed(sid, code, detail);
+    }
+}
+
 bool HlsProxy::cacheServe(QTcpSocket *sock, const QString &path)
 {
     auto it = m_segCache.find(path);
@@ -332,6 +424,7 @@ bool HlsProxy::cacheServe(QTcpSocket *sock, const QString &path)
     if (s_hlsLog)
         qInfo().noquote() << QStringLiteral("WTHLS cache=1 %1").arg(path.section(QLatin1Char('/'), -1));
     writeResponse(sock, 200, it->ct.isEmpty() ? QByteArrayLiteral("video/mp2t") : it->ct, it->body);
+    noteDeliveryOutcome(path, 200, {}, true);
     return true;
 }
 
@@ -450,19 +543,25 @@ void HlsProxy::startPrefetch(const QString &path, int chain)
 // Serve the leader and everyone parked behind it, then forget the path. take()
 // removes the entry as it reads it, so the bookkeeping cannot be left half-done and
 // a second call for the same path is a harmless no-op.
-void HlsProxy::deliver(const QString &path, QPointer<QTcpSocket> leader, int code,
+bool HlsProxy::deliver(const QString &path, QPointer<QTcpSocket> leader, int code,
                        const QByteArray &contentType, const QByteArray &body)
 {
-    if (leader && leader->state() == QAbstractSocket::ConnectedState)
+    bool servedAny = false;
+    if (leader && leader->state() == QAbstractSocket::ConnectedState) {
         writeResponse(leader, code, contentType, body);
+        servedAny = true;
+    }
     const QVector<QPointer<QTcpSocket>> parked = m_joiners.take(path);
     if (s_hlsLog && !parked.isEmpty())
         qInfo().noquote() << QStringLiteral("WTHLS served=%1 joiners %2")
                                  .arg(parked.size()).arg(path.section(QLatin1Char('/'), -1));
     for (const QPointer<QTcpSocket> &j : parked) {
-        if (j && j->state() == QAbstractSocket::ConnectedState)
+        if (j && j->state() == QAbstractSocket::ConnectedState) {
             writeResponse(j, code, contentType, body);
+            servedAny = true;
+        }
     }
+    return servedAny;
 }
 
 void HlsProxy::forward(QTcpSocket *sock, const QString &path, int attempt, int spentMs)
@@ -715,7 +814,8 @@ void HlsProxy::forward(QTcpSocket *sock, const QString &path, int attempt, int s
             acc->append(last);
             QByteArray ct = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
             if (ct.isEmpty()) ct = QByteArrayLiteral("video/mp2t");
-            if (guardedSock && guardedSock->state() == QAbstractSocket::ConnectedState) {
+            const bool leaderWasUp = guardedSock && guardedSock->state() == QAbstractSocket::ConnectedState;
+            if (leaderWasUp) {
                 // A clean finish hands over the held remainder (and any final bytes) exactly as
                 // CV sent them; a mid-body failure drops them — never a cut packet on the wire.
                 if (reply->error() == QNetworkReply::NoError) {
@@ -731,12 +831,14 @@ void HlsProxy::forward(QTcpSocket *sock, const QString &path, int attempt, int s
             if (reply->error() == QNetworkReply::NoError) {
                 if (!ccFallback) cachePut(path, *acc, ct);
                 deliver(path, nullptr, 200, ct, *acc);   // nullptr = leader already served
+                noteDeliveryOutcome(path, 200, {}, true);
             } else {
                 // Upstream died mid-body. The leader gets a short read and its own
                 // retry loop handles that; joiners must NOT be handed the truncated
                 // copy, so they get a 502 and re-ask instead.
-                deliver(path, nullptr, 502, QByteArrayLiteral("text/plain"),
-                        QByteArrayLiteral("upstream failed mid-stream"));
+                const QByteArray errBody = QByteArrayLiteral("upstream failed mid-stream");
+                const bool joinerServed = deliver(path, nullptr, 502, QByteArrayLiteral("text/plain"), errBody);
+                noteDeliveryOutcome(path, 502, errBody, leaderWasUp || joinerServed);
             }
             return;
         }
@@ -773,11 +875,11 @@ void HlsProxy::forward(QTcpSocket *sock, const QString &path, int attempt, int s
         // that is 12 retries ≈ 13 s — today's behaviour, unchanged. At Retry-After:3
         // it is ~4 retries ≈ 12 s, three times fewer arrivals and inside the abort.
         if (code == 503 && attempt < 12) {
-            int delayMs = 400;                       // single-camera remux is sub-second
+            int delayMs = m_minRetryDelayMs;         // single-camera remux is sub-second
             bool ok = false;
             const int ra = reply->rawHeader("Retry-After").toInt(&ok);
-            if (ok && ra > 0) delayMs = qBound(400, ra * 1000, 8000);
-            if (spentMs + delayMs <= kRetryBudgetMs) {
+            if (ok && ra > 0) delayMs = qBound(m_minRetryDelayMs, ra * 1000, m_maxRetryDelayMs);
+            if (spentMs + delayMs <= m_retryBudgetMs) {
                 QTimer::singleShot(delayMs, this,
                                    [this, guardedSock, path, attempt, spentMs, delayMs]() {
                     if (guardedSock && guardedSock->state() == QAbstractSocket::ConnectedState) {
@@ -806,7 +908,7 @@ void HlsProxy::forward(QTcpSocket *sock, const QString &path, int attempt, int s
         } else {
             body = reply->readAll();
             outCt = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
-            if (path.endsWith(QLatin1String(".m3u8")) || outCt.contains("mpegurl")) {
+            if ((code == 200 || code == 0) && (path.endsWith(QLatin1String(".m3u8")) || outCt.contains("mpegurl"))) {
                 body = rewritePlaylist(body);
                 if (outCt.isEmpty()) outCt = QByteArrayLiteral("application/vnd.apple.mpegurl");
             } else if (isSegmentPath(path) && (code == 200 || code == 0) && !ccFallback) {
@@ -824,12 +926,14 @@ void HlsProxy::forward(QTcpSocket *sock, const QString &path, int attempt, int s
             if (++s_nthSeg % s_slowEvery == 0) {
                 QTimer::singleShot(s_slowMs, this,
                                    [this, path, guardedSock, outCode, outCt, body]() {
-                    deliver(path, guardedSock, outCode, outCt, body);   // still the one exit
+                    const bool served = deliver(path, guardedSock, outCode, outCt, body);   // still the one exit
+                    noteDeliveryOutcome(path, outCode, body, served);
                 });
                 return;
             }
         }
-        deliver(path, guardedSock, outCode, outCt, body);
+        const bool served = deliver(path, guardedSock, outCode, outCt, body);
+        noteDeliveryOutcome(path, outCode, body, served);
     });
 }
 
@@ -1067,7 +1171,7 @@ void HlsProxy::writeHead(QTcpSocket *sock, int code, const QByteArray &contentTy
 {
     if (!sock || sock->state() != QAbstractSocket::ConnectedState)
         return;
-    QByteArray resp = "HTTP/1.1 " + QByteArray::number(code) + " OK\r\n";
+    QByteArray resp = "HTTP/1.1 " + QByteArray::number(code) + ' ' + httpReasonPhrase(code) + "\r\n";
     resp += "Content-Type: " + contentType + "\r\n";
     if (len >= 0)
         resp += "Content-Length: " + QByteArray::number(len) + "\r\n";
@@ -1084,7 +1188,7 @@ void HlsProxy::writeResponse(QTcpSocket *sock, int code, const QByteArray &conte
 {
     if (sock->state() != QAbstractSocket::ConnectedState)
         return;
-    QByteArray resp = "HTTP/1.1 " + QByteArray::number(code) + " OK\r\n";
+    QByteArray resp = "HTTP/1.1 " + QByteArray::number(code) + ' ' + httpReasonPhrase(code) + "\r\n";
     resp += "Content-Type: " + contentType + "\r\n";
     resp += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
     resp += "Cache-Control: no-store\r\n";

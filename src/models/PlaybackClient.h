@@ -218,6 +218,10 @@ signals:
                       const QVariantList &fragments, const QVariantMap &meta,
                       const QString &tag);
     void sessionFailed(const QString &error, const QString &tag);
+    // Terminal HLS playlist/segment delivery failure for an opened single-camera
+    // session (forwarded from HlsProxy on the GUI thread so playback screens stop
+    // spinning "Loading recording…" when segments keep failing with 503/5xx/401/403).
+    void streamError(const QString &sessionId, int httpCode, const QString &error);
     void exportStarted(const QString &jobId);
     void exportProgress(const QString &jobId, const QString &state);
     void exportSaved(const QString &jobId, const QString &localPath);
