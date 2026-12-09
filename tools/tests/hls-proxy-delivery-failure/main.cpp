@@ -304,6 +304,161 @@ private slots:
         }
         QCOMPARE(failSpy.count(), 0);
     }
+
+    void playlist200BetweenFailingSegmentsDoesNotResetStreak()
+    {
+        MockUpstream up;
+        QVERIFY(up.start());
+        const QByteArray m3u8 =
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n"
+            "#EXTINF:10.0,\nseg/0.ts\n#EXTINF:10.0,\nseg/1.ts\n#EXTINF:10.0,\nseg/2.ts\n#EXT-X-ENDLIST\n";
+        up.handler = [m3u8](const QString &path, int) -> MockReply {
+            if (path.endsWith(".m3u8"))
+                return {200, "application/vnd.apple.mpegurl", m3u8, {}};
+            return {503, "application/json", R"({"detail":"segment is still being prepared"})",
+                    {{"Retry-After", "5"}}};
+        };
+
+        HlsProxy proxy;
+        proxy.init();
+        proxy.setRetryPolicyForTest(30, 10, 15);
+        proxy.setUpstream(up.baseUrl());
+        QSignalSpy failSpy(&proxy, &HlsProxy::playbackDeliveryFailed);
+        QSignalSpy recSpy(&proxy, &HlsProxy::playbackDeliveryRecovered);
+
+        const QString sid = QStringLiteral("88888888-8888-8888-8888-888888888888");
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/playlist.m3u8").code, 200);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/0.ts").code, 503);
+        // Playlist refetch (e.g. FrameHarvester / AVFoundation / GStreamer retry loop)
+        // must NOT clear the segment failure streak.
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/playlist.m3u8").code, 200);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/1.ts").code, 503);
+        QCOMPARE(failSpy.count(), 1);
+        QCOMPARE(failSpy.at(0).at(0).toString(), sid);
+        QCOMPARE(failSpy.at(0).at(1).toInt(), 503);
+        // Another playlist 200 while segments are still broken must NOT emit recovery.
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/playlist.m3u8").code, 200);
+        QCOMPARE(recSpy.count(), 0);
+    }
+
+    void firstSegment404AndConsecutiveExpired404EmitWhileSingleTail404DoesNot()
+    {
+        MockUpstream up;
+        QVERIFY(up.start());
+        up.handler = [](const QString &path, int) -> MockReply {
+            if (path.endsWith("/seg/60.ts"))
+                return {200, "video/mp2t", fakeTsPacket(), {}};
+            return {404, "application/json", R"({"detail":"session not found or expired"})", {}};
+        };
+
+        HlsProxy proxy;
+        proxy.init();
+        proxy.setRetryPolicyForTest(30, 10, 15);
+        proxy.setUpstream(up.baseUrl());
+        QSignalSpy failSpy(&proxy, &HlsProxy::playbackDeliveryFailed);
+
+        // seg/0.ts 404 faults immediately (no need to walk the rest of the playlist).
+        const QString sidA = QStringLiteral("99999999-9999-9999-9999-999999999991");
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidA + "/seg/0.ts").code, 404);
+        QCOMPARE(failSpy.count(), 1);
+        QCOMPARE(failSpy.at(0).at(0).toString(), sidA);
+        QCOMPARE(failSpy.at(0).at(1).toInt(), 404);
+        QCOMPARE(failSpy.at(0).at(2).toString(), QStringLiteral("session not found or expired"));
+
+        // Single stray tail 404 after a 200 segment does NOT false-fault.
+        const QString sidB = QStringLiteral("99999999-9999-9999-9999-999999999992");
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidB + "/seg/60.ts").code, 200);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidB + "/seg/61.ts").code, 404);
+        QCOMPARE(failSpy.count(), 1);
+
+        // Two consecutive mid-playback 404s (expired session) DO fault.
+        const QString sidC = QStringLiteral("99999999-9999-9999-9999-999999999993");
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidC + "/seg/40.ts").code, 404);
+        QCOMPARE(failSpy.count(), 1);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidC + "/seg/41.ts").code, 404);
+        QCOMPARE(failSpy.count(), 2);
+        QCOMPARE(failSpy.at(1).at(0).toString(), sidC);
+        QCOMPARE(failSpy.at(1).at(1).toInt(), 404);
+    }
+
+    void singleSegmentSession503EmitsFailureBothForwardedAndPrewarmed()
+    {
+        MockUpstream up;
+        QVERIFY(up.start());
+        const QByteArray oneSegM3u8 =
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n"
+            "#EXTINF:10.0,\nseg/0.ts\n#EXT-X-ENDLIST\n";
+        up.handler = [oneSegM3u8](const QString &path, int) -> MockReply {
+            if (path.endsWith(".m3u8"))
+                return {200, "application/vnd.apple.mpegurl", oneSegM3u8, {}};
+            return {503, "application/json", R"({"detail":"playback filesystem minimum-free gate; retry"})",
+                    {{"Retry-After", "5"}}};
+        };
+
+        HlsProxy proxy;
+        proxy.init();
+        proxy.setRetryPolicyForTest(30, 10, 15);
+        proxy.setUpstream(up.baseUrl());
+        QSignalSpy failSpy(&proxy, &HlsProxy::playbackDeliveryFailed);
+
+        // Direct playlist forward path
+        const QString sidA = QStringLiteral("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1");
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidA + "/playlist.m3u8").code, 200);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidA + "/seg/0.ts").code, 503);
+        QCOMPARE(failSpy.count(), 1);
+        QCOMPARE(failSpy.at(0).at(0).toString(), sidA);
+        QCOMPARE(failSpy.at(0).at(1).toInt(), 503);
+        QCOMPARE(failSpy.at(0).at(2).toString(), QStringLiteral("playback filesystem minimum-free gate; retry"));
+
+        // Prewarmed playlist cache path
+        const QString sidB = QStringLiteral("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2");
+        proxy.prewarmPlaylist("/review/sessions/" + sidB + "/playlist.m3u8");
+        QTest::qWait(80);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidB + "/playlist.m3u8").code, 200);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sidB + "/seg/0.ts").code, 503);
+        QCOMPARE(failSpy.count(), 2);
+        QCOMPARE(failSpy.at(1).at(0).toString(), sidB);
+    }
+
+    void faultEmissionDeduplicatesUntilSegmentRecovery()
+    {
+        MockUpstream up;
+        QVERIFY(up.start());
+        up.handler = [](const QString &, int) -> MockReply {
+            return {503, "application/json", R"({"detail":"segment is still being prepared"})",
+                    {{"Retry-After", "5"}}};
+        };
+
+        HlsProxy proxy;
+        proxy.init();
+        proxy.setRetryPolicyForTest(30, 10, 15);
+        proxy.setUpstream(up.baseUrl());
+        QSignalSpy failSpy(&proxy, &HlsProxy::playbackDeliveryFailed);
+        QSignalSpy recSpy(&proxy, &HlsProxy::playbackDeliveryRecovered);
+
+        const QString sid = QStringLiteral("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/0.ts").code, 503);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/1.ts").code, 503);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/2.ts").code, 503);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/3.ts").code, 503);
+        QCOMPARE(failSpy.count(), 1);
+
+        // Once a segment succeeds again, a later failure streak can fault again.
+        up.handler = [](const QString &, int) -> MockReply {
+            return {200, "video/mp2t", fakeTsPacket(), {}};
+        };
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/4.ts").code, 200);
+        QCOMPARE(recSpy.count(), 1);
+
+        up.handler = [](const QString &, int) -> MockReply {
+            return {503, "application/json", R"({"detail":"outage again"})", {{"Retry-After", "5"}}};
+        };
+        // Fetch past kReadAhead=2 so we bypass segments prefetched while seg/4.ts succeeded.
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/10.ts").code, 503);
+        QCOMPARE(httpGet(proxy.port(), "/review/sessions/" + sid + "/seg/11.ts").code, 503);
+        QCOMPARE(failSpy.count(), 2);
+        QCOMPARE(failSpy.at(1).at(2).toString(), QStringLiteral("outage again"));
+    }
 };
 
 QTEST_MAIN(HlsProxyDeliveryFailureTest)

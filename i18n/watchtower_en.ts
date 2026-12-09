@@ -693,6 +693,10 @@
         <translation>Could not play this recording.</translation>
     </message>
     <message>
+        <source>Could not load recorded video segments from the server.</source>
+        <translation>Could not load recorded video segments from the server.</translation>
+    </message>
+    <message>
         <location filename="../qml/EvHeroPlayer.qml" line="1193"/>
         <source>Previous frame</source>
         <translation type="unfinished"></translation>

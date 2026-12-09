@@ -51,6 +51,7 @@ Item {
     property bool loading: false
     property string errorText: ""
     property bool _streamError: false
+    property bool _boundedWindow: false
 
     // clip selection (wall ms), -1 = none
     property double selStartMs: -1
@@ -410,7 +411,7 @@ Item {
             // Stale watch from a previous open: the operator has moved on (new
             // day/camera). Firing here hijacked the fresh open back to the old
             // target (night3x: fired 3.4 s into the next day-open). Void it.
-            if (root._seekWatchGen !== root._openGen) {
+            if (root._seekWatchGen !== root._openGen || root.errorText !== "") {
                 root._seekWatchSeq = -1; root._seekWatchPosMs = -1;
                 return;
             }
@@ -798,7 +799,7 @@ Item {
         dayInfo = ({}); _autoLanded = false;
         covWaitTimer.stop(); _covWaitDay = ""; _covWaitDone = false;   // see openForDay()
         hoverId = ""; selId = ""; ladderOpen = false;
-        errorText = ""; _streamError = false; selStartMs = -1; selEndMs = -1;
+        errorText = ""; _streamError = false; _boundedWindow = false; selStartMs = -1; selEndMs = -1;
         // Fresh screen entry: no frame-mode leftovers, no stale timeline. (Operator-
         // reported 2026-07-09: re-entering playback on an empty day still showed the
         // previous visit's filmstrip + green footage bars.)
@@ -932,7 +933,7 @@ Item {
         }
         selectedDay = dateStr;
         zoomMin = 1440;
-        errorText = ""; _streamError = false; selStartMs = -1; selEndMs = -1; _pendingSeekMs = -1; _seekReopen = false;
+        errorText = ""; _streamError = false; _boundedWindow = false; selStartMs = -1; selEndMs = -1; _pendingSeekMs = -1; _seekReopen = false;
         _farInFlight = false; _farLatestMs = -1;
         seekWatch.stop(); _seekWatchSeq = -1; _seekWatchPosMs = -1; _openGen++;   // void any pending watch
         _emptyRetried = false; emptyRetry.stop();
@@ -992,6 +993,19 @@ Item {
             console.log("[PBSTOP] " + tag + " took=" + (Date.now() - t0) + "ms wasPlaying=" + wasPlaying
                         + " keepSrc=" + (keepSource === true));
     }
+    function _failStream(reasonTag, msg) {
+        root._streamError = true;
+        root._ttffPending = false;
+        root.loading = false;
+        root._farInFlight = false;
+        root._farLatestMs = -1;
+        seekWatch.stop(); root._seekWatchSeq = -1; root._seekWatchPosMs = -1;
+        emptyRetry.stop(); farEmptyRetry.stop();
+        root.sessionId = "";
+        root.errorText = msg;
+        harvester.abortOnError();
+        root._teardownPlayer(reasonTag, false);
+    }
     function tryOpen() {
         if (!_pendingOpen || !client || !camera) return;
         // Playback off → playback-service is stopped; no session can be created.
@@ -1011,6 +1025,7 @@ Item {
         }
         _pendingOpen = false;
         loading = true;
+        sessionId = "";        // void the prior session so a late queued streamError cannot kill this open
         frags = [];            // drop the prior session's fragments — a deferred seek or
                                // overlay must never resolve against stale coverage mid-swap
         // Stop the old pipeline but KEEP its source — onSessionReady swaps to the new
@@ -1281,10 +1296,12 @@ Item {
             // track and its markers. A fresh open (span/day/camera) adopts this session AS the timeline.
             if (root._seekReopen) {
                 root._seekReopen = false;
+                root._boundedWindow = true;
                 if (typeof wtTrace !== "undefined" && wtTrace)
                     console.log("[PB] far-seek re-open: player win=" + Math.round((root.winEndMs - root.winStartMs) / 60000)
                                 + "min, timeline KEPT=" + Math.round((root.tlEndMs - root.tlStartMs) / 60000) + "min");
             } else {
+                root._boundedWindow = false;
                 root.tlStartMs = root.winStartMs;
                 root.tlEndMs = root.winEndMs;
                 root.tlFrags = out;
@@ -1351,12 +1368,7 @@ Item {
             if (sid === "" || sid !== root.sessionId) return;
             if (root.errorText !== "") return;
             console.log("[PBTIME] stream_error sid=" + sid + " code=" + httpCode + " err=" + err);
-            root._streamError = true;
-            root._ttffPending = false;
-            root.loading = false;
-            root.errorText = err;
-            harvester.abortOnError();
-            root._teardownPlayer("streamerr", false);
+            root._failStream("streamerr", err);
         }
         function onCamerasResolved() {
             root.tryOpen();
@@ -2436,7 +2448,7 @@ Item {
         _obMark("day:" + dayKey);
         _explicitStart = s; _explicitEnd = e;
         selectedDay = dayKey;
-        errorText = ""; _streamError = false; clearMark(); _pendingSeekMs = -1; _seekReopen = false;
+        errorText = ""; _streamError = false; _boundedWindow = false; clearMark(); _pendingSeekMs = -1; _seekReopen = false;
         _farInFlight = false; _farLatestMs = -1;
         seekWatch.stop(); _seekWatchSeq = -1; _seekWatchPosMs = -1; _openGen++;
         _emptyRetried = false; emptyRetry.stop();
@@ -2795,12 +2807,9 @@ Item {
                         if (error === MediaPlayer.NoError) return;
                         console.log("[PBTIME] player_error code=" + error + " '" + errorString + "' status=" + mediaStatus);
                         if (root.sessionId === "" || root.errorText !== "") return;
-                        root._streamError = true;
-                        root._ttffPending = false;
-                        root.loading = false;
-                        root.errorText = errorString !== ""
+                        root._failStream("playererr", errorString !== ""
                             ? qsTr("Playback error: %1").arg(errorString)
-                            : qsTr("Could not play this recording.");
+                            : qsTr("Could not play this recording."));
                     }
                     onMediaStatusChanged: {
                         if (root._pbTime) console.log("[PBTIME] mediaStatus=" + mediaStatus
@@ -2815,9 +2824,7 @@ Item {
                                 && !root.loading && root.errorText === "") {
                             console.log("[PBTIME] media_unplayable status=" + mediaStatus
                                         + " ttffPending=" + root._ttffPending);
-                            root._streamError = true;
-                            root._ttffPending = false;
-                            root.errorText = qsTr("Could not load recorded video segments from the server.");
+                            root._failStream("unplayable", qsTr("Could not load recorded video segments from the server."));
                             return;
                         }
                         // Third application edge for the deferred open-at seek. seekable/
@@ -3048,7 +3055,14 @@ Item {
                                  ? root.errorText
                                  : qsTr("The recording service did not answer. Nothing has been lost — this is a connection problem.")
                     action: qsTr("Retry")
-                    onActionClicked: { root._streamError = false; root.errorText = ""; root._openGen++; root._pendingOpen = true; root.tryOpen() }
+                    onActionClicked: {
+                        root._streamError = false;
+                        root.errorText = "";
+                        root._seekReopen = root._seekReopen || (root._boundedWindow && root.tlFrags.length > 0);
+                        root._openGen++;
+                        root._pendingOpen = true;
+                        root.tryOpen();
+                    }
                 }
                 PbBanner {
                     x: stage.vL; y: stage.vT; width: stage.vW; height: stage.vH; z: 7

@@ -365,15 +365,62 @@ QString HlsProxy::extractErrorDetail(const QByteArray &body)
     return plain.left(200);
 }
 
+void HlsProxy::recordPlaylistSegCount(const QString &path, const QByteArray &rewrittenPlaylist)
+{
+    const QString sid = reviewSessionId(path);
+    if (sid.isEmpty() || isSegmentPath(path))
+        return;
+    int segs = 0;
+    const QList<QByteArray> lines = rewrittenPlaylist.split('\n');
+    for (const QByteArray &line : lines) {
+        const QByteArray t = line.trimmed();
+        if (t.isEmpty() || t.startsWith('#'))
+            continue;
+        const int q = t.indexOf('?');
+        const QByteArray clean = q >= 0 ? t.left(q) : t;
+        if (clean.endsWith(".ts"))
+            ++segs;
+    }
+    if (m_sessionSegCount.size() > 64)
+        m_sessionSegCount.clear();
+    m_sessionSegCount.insert(sid, segs);
+}
+
+void HlsProxy::cancelPrefetchesForSession(const QString &sid)
+{
+    if (sid.isEmpty() || m_prefetchReplies.isEmpty())
+        return;
+    const QString needle = QStringLiteral("/review/sessions/") + sid + QLatin1Char('/');
+    const auto replies = m_prefetchReplies;      // abort() re-enters finished → mutates the hash
+    int n = 0;
+    for (auto it = replies.constBegin(); it != replies.constEnd(); ++it) {
+        if (it.key().startsWith(needle)) {
+            if (it.value()) it.value()->abort();
+            m_prefetchReplies.remove(it.key());
+            m_inflight.remove(it.key());
+            ++n;
+        }
+    }
+    if (s_hlsLog && n > 0)
+        qInfo().noquote() << QStringLiteral("WTHLS prefetch-cancel n=%1 sid=%2 (delivery failed)")
+                                 .arg(n).arg(sid.left(8));
+}
+
 void HlsProxy::noteDeliveryOutcome(const QString &path, int code, const QByteArray &body, bool hadReceiver)
 {
     const QString sid = reviewSessionId(path);
     if (sid.isEmpty())
         return;
     if (code == 200) {
-        m_sessionSegFailures.remove(sid);
-        if (m_sessionFaulted.remove(sid))
-            emit playbackDeliveryRecovered(sid);
+        // Only a 200 on an actual media segment proves segment delivery works.
+        // A playlist refetch (200 from in-memory manifest) between failing
+        // segments must NOT reset the consecutive segment failure streak or
+        // falsely mark a faulted session recovered.
+        if (isSegmentPath(path)) {
+            m_sessionSegFailures.remove(sid);
+            if (m_sessionFaulted.remove(sid))
+                emit playbackDeliveryRecovered(sid);
+        }
         return;
     }
     // Only count terminal failures that actually answered a connected player
@@ -385,23 +432,30 @@ void HlsProxy::noteDeliveryOutcome(const QString &path, int code, const QByteArr
         // 410 = recording gap (expected on gappy timelines, not a service fault).
         if (code == 410)
             return;
-        // 404 past seg/0.ts can occur at the playlist tail; only seg/0.ts 404,
-        // auth denials (401/403), or server/transport errors (5xx) indicate
-        // broken delivery.
+        // seg/0.ts 404 or auth denials (401/403) fail immediately. Consecutive
+        // 404s (e.g. session expired mid-playback) and server/transport errors
+        // (5xx/0) fault once they hit the session limit (1 for single-segment
+        // playlists, 2 for multi-segment playlists so a single tail 404 or one
+        // transient bad segment does not abort healthy playback).
         const QString file = path.section(QLatin1Char('?'), 0, 0).section(QLatin1Char('/'), -1);
         const bool isFirstSeg404 = (code == 404 && file == QLatin1String("0.ts"));
+        const bool isNotFound = (code == 404);
         const bool isAuthFailure = (code == 401 || code == 403);
         const bool isServerFailure = (code >= 500 || code == 0);
-        if (!isFirstSeg404 && !isAuthFailure && !isServerFailure)
+        if (!isNotFound && !isAuthFailure && !isServerFailure)
             return;
         if (m_sessionSegFailures.size() > 64)
             m_sessionSegFailures.clear();
         if (m_sessionFaulted.size() > 64)
             m_sessionFaulted.clear();
         const int count = ++m_sessionSegFailures[sid];
-        if (isAuthFailure || count >= kConsecutiveSegFailureLimit) {
-            m_sessionFaulted.insert(sid);
-            emit playbackDeliveryFailed(sid, code, detail);
+        const int limit = (m_sessionSegCount.value(sid, 0) == 1) ? 1 : kConsecutiveSegFailureLimit;
+        if (isAuthFailure || isFirstSeg404 || count >= limit) {
+            if (!m_sessionFaulted.contains(sid)) {
+                m_sessionFaulted.insert(sid);
+                cancelPrefetchesForSession(sid);
+                emit playbackDeliveryFailed(sid, code, detail);
+            }
         }
         return;
     }
@@ -409,8 +463,11 @@ void HlsProxy::noteDeliveryOutcome(const QString &path, int code, const QByteArr
     if (code >= 400 || code == 0) {
         if (m_sessionFaulted.size() > 64)
             m_sessionFaulted.clear();
-        m_sessionFaulted.insert(sid);
-        emit playbackDeliveryFailed(sid, code, detail);
+        if (!m_sessionFaulted.contains(sid)) {
+            m_sessionFaulted.insert(sid);
+            cancelPrefetchesForSession(sid);
+            emit playbackDeliveryFailed(sid, code, detail);
+        }
     }
 }
 
@@ -910,6 +967,7 @@ void HlsProxy::forward(QTcpSocket *sock, const QString &path, int attempt, int s
             outCt = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
             if ((code == 200 || code == 0) && (path.endsWith(QLatin1String(".m3u8")) || outCt.contains("mpegurl"))) {
                 body = rewritePlaylist(body);
+                recordPlaylistSegCount(path, body);
                 if (outCt.isEmpty()) outCt = QByteArrayLiteral("application/vnd.apple.mpegurl");
             } else if (isSegmentPath(path) && (code == 200 || code == 0) && !ccFallback) {
                 cachePut(path, body, outCt);   // warm the cache for re-seeks to this region
@@ -1158,6 +1216,7 @@ void HlsProxy::prewarmPlaylist(const QString &path)
         e.ct = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
         if (e.ct.isEmpty()) e.ct = QByteArrayLiteral("application/vnd.apple.mpegurl");
         e.body = rewritePlaylist(reply->readAll());   // exactly what forward() would have sent
+        recordPlaylistSegCount(path, e.body);
         e.atMs = QDateTime::currentMSecsSinceEpoch();
         m_plCache.insert(path, e);
         if (s_hlsLog)

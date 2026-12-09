@@ -114,6 +114,8 @@ private:
     static QString sessionKey(const QString &path);   // ".../<uuid>/seg/N.ts" -> uuid
     static QString reviewSessionId(const QString &path);   // "/review/sessions/<uuid>/(playlist.m3u8|seg/N.ts)" -> uuid
     static QString extractErrorDetail(const QByteArray &body);
+    void recordPlaylistSegCount(const QString &path, const QByteArray &rewrittenPlaylist);
+    void cancelPrefetchesForSession(const QString &sid);
     void noteDeliveryOutcome(const QString &path, int code, const QByteArray &body, bool hadReceiver);
     void prefetchAround(const QString &path);   // kick read-ahead for path's successors
     void startPrefetch(const QString &path, int chain = 0);   // background fetch → cache (no socket); chain = how many more to follow, one at a time
@@ -165,6 +167,7 @@ private:
     // Consecutive terminal segment failures per single-camera review session,
     // bounded to the latest sessions so 24/7 operation stays constant-memory.
     QHash<QString, int> m_sessionSegFailures;
+    QHash<QString, int> m_sessionSegCount;
     QSet<QString> m_sessionFaulted;
     int m_retryBudgetMs = 13000;
     int m_minRetryDelayMs = 400;

@@ -758,6 +758,10 @@
         <source>Could not play this recording.</source>
         <translation>Не удалось воспроизвести эту запись.</translation>
     </message>
+    <message>
+        <source>Could not load recorded video segments from the server.</source>
+        <translation>Не удалось загрузить фрагменты записи с сервера.</translation>
+    </message>
 </context>
 <context>
     <name>EvMap</name>

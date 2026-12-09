@@ -938,6 +938,17 @@ Item {
         hp._sid = sid; hp._compactDur = dur; hp._extInPlaceMs = 0;   // a fresh session declares its WHOLE window
         hp.__applyRest(fragments, meta);
     }
+    function _failStream(msg) {
+        openDeadline.stop();
+        seekWatch.stop(); hp._seekWatchSeq = -1;
+        endZoneWatch.stop(); hp._endZoneSeq = -1;
+        hp._loading = false;
+        hp._lit = false;
+        hp._sid = "";
+        player.stop();
+        player.source = "";
+        hp._error = msg;
+    }
     Connections {
         target: hp.playbackClient
         enabled: hp.playbackClient !== null
@@ -968,13 +979,8 @@ Item {
         function onStreamError(sid, httpCode, err) {
             if (sid === "" || sid !== hp._sid) return;
             if (hp._error !== "") return;
-            openDeadline.stop();
-            hp._loading = false;
-            hp._lit = false;
-            player.stop();
-            player.source = "";
-            hp._error = err;
             console.log("[HERO] stream ERROR sid=" + sid + " code=" + httpCode + " err=" + err);
+            hp._failStream(err);
         }
     }
     function __applyRest(fragments, meta) {
@@ -1067,14 +1073,22 @@ Item {
                 onErrorOccurred: (error, errorString) => {
                     console.log("[HERO] player ERROR " + error + " '" + errorString + "' status=" + mediaStatus);
                     if (error !== MediaPlayer.NoError && hp._sid !== "" && hp._error === "") {
-                        hp._loading = false;
-                        hp._error = errorString !== ""
+                        hp._failStream(errorString !== ""
                             ? qsTr("Playback error: %1").arg(errorString)
-                            : qsTr("Could not play this recording.");
+                            : qsTr("Could not play this recording."));
                     }
                 }
-                onMediaStatusChanged: if (typeof wtTrace !== "undefined" && wtTrace)
-                    console.log("[HERO] status=" + mediaStatus + " state=" + playbackState + " pos=" + position)
+                onMediaStatusChanged: {
+                    if (typeof wtTrace !== "undefined" && wtTrace)
+                        console.log("[HERO] status=" + mediaStatus + " state=" + playbackState + " pos=" + position);
+                    if ((mediaStatus === MediaPlayer.InvalidMedia
+                            || (mediaStatus === MediaPlayer.EndOfMedia && !hp._lit))
+                            && hp._started && hp._sid !== "" && hp._frags.length > 0
+                            && !hp._loading && hp._error === "") {
+                        console.log("[HERO] media_unplayable status=" + mediaStatus + " lit=" + hp._lit);
+                        hp._failStream(qsTr("Could not load recorded video segments from the server."));
+                    }
+                }
                 // Seek to the event once the pipeline is seekable (a position set on
                 // durationChanged before preroll is dropped). Land on the recorded
                 // footage CLOSEST to the event — same logic as PlaybackScreen.
